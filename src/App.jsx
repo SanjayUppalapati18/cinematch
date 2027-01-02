@@ -1,13 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import './App.css'
 import AuthScreen from './components/AuthScreen.jsx'
 import DiscoveryHero from './components/DiscoveryHero.jsx'
 import { DiscoveryPreferences, GenreSelect, LanguageSelect, MoodPicker } from './components/DiscoveryControls.jsx'
 import { founderProfiles } from './config/socialLinks.js'
-import { buildDiscoveryParams } from './lib/discovery.js'
+import { buildDiscoveryParams, genres as genreCatalog } from './lib/discovery.js'
 import { supabase, supabaseConfigured } from './lib/supabase.js'
 
 const IMAGE_BASE = 'https://image.tmdb.org/t/p'
+const EMPTY_FEEDBACK = '{"watchedIds":[],"notInterestedIds":[]}'
+const FEEDBACK_READ_ERROR = '__feedback_read_error__'
+const genreNameById = new Map(genreCatalog.filter((genre) => genre.id).map((genre) => [genre.id, genre.name]))
 
 async function getMovies(path, params = {}, signal) {
   const query = new URLSearchParams({ path, ...params })
@@ -21,6 +24,68 @@ async function getMovies(path, params = {}, signal) {
 
 function yearOf(movie) {
   return movie.release_date?.slice(0, 4) || '—'
+}
+
+const collectionOptions = [
+  { id: 'nerdy', title: 'Nerdy Corner', description: 'Mind-bending stories, time travel, cyberpunk, and nonlinear cinema.' },
+  { id: 'hidden', title: 'Hidden Gems', description: 'Strongly rated films with a smaller audience footprint.' },
+  { id: 'beyond', title: 'Explore Beyond Your Taste', description: 'A new film language and industry to explore.' },
+]
+
+function feedbackStorageKey(userId) {
+  return `cinematch:discovery-feedback:${userId || 'guest'}`
+}
+
+function readFeedbackSnapshot(userId) {
+  try {
+    const saved = window.localStorage.getItem(feedbackStorageKey(userId))
+    if (!saved) return EMPTY_FEEDBACK
+    parseFeedback(saved)
+    return saved
+  } catch {
+    return FEEDBACK_READ_ERROR
+  }
+}
+
+function subscribeToFeedback(onChange) {
+  window.addEventListener('storage', onChange)
+  window.addEventListener('cinematch-feedback-change', onChange)
+  return () => {
+    window.removeEventListener('storage', onChange)
+    window.removeEventListener('cinematch-feedback-change', onChange)
+  }
+}
+
+function parseFeedback(value) {
+  const parsed = JSON.parse(value)
+  return {
+    watchedIds: Array.isArray(parsed.watchedIds) ? parsed.watchedIds.filter(Number.isInteger) : [],
+    notInterestedIds: Array.isArray(parsed.notInterestedIds) ? parsed.notInterestedIds.filter(Number.isInteger) : [],
+  }
+}
+
+function getCollectionParams(collection, { selectedGenre, runtime, selectedLanguage, sort }) {
+  const params = {
+    include_adult: 'false',
+    sort_by: sort,
+    'vote_count.gte': collection === 'hidden' ? '75' : '30',
+  }
+  if (selectedGenre) params.with_genres = selectedGenre
+  if (selectedLanguage && collection !== 'beyond') params.with_original_language = selectedLanguage
+  if (runtime === 'short') params['with_runtime.lte'] = '119'
+  if (runtime === 'long') {
+    params['with_runtime.gte'] = '120'
+    params['with_runtime.lte'] = '180'
+  }
+
+  if (collection === 'hidden') {
+    params['vote_average.gte'] = '7'
+    params['vote_count.lte'] = '2000'
+  } else if (collection === 'beyond') {
+    const languages = ['hi', 'te', 'ta', 'ml', 'kn', 'bn', 'mr', 'ko', 'ja', 'zh', 'es', 'fr', 'it', 'de', 'tr', 'id', 'ar', 'pt']
+    params.with_original_language = selectedLanguage || languages[new Date().getDate() % languages.length]
+  }
+  return params
 }
 
 async function saveMovieRecord(userId, movie, remove) {
@@ -62,6 +127,12 @@ function App() {
   const [watchlistError, setWatchlistError] = useState('')
   const [watchlistRevision, setWatchlistRevision] = useState(0)
   const [savingMovieId, setSavingMovieId] = useState(null)
+  const [feedbackError, setFeedbackError] = useState('')
+  const [feedbackNotice, setFeedbackNotice] = useState(null)
+  const [activeCollection, setActiveCollection] = useState('')
+  const [collectionMovies, setCollectionMovies] = useState([])
+  const [collectionLoading, setCollectionLoading] = useState(false)
+  const [collectionError, setCollectionError] = useState('')
   const [accountBusy, setAccountBusy] = useState(false)
   const [accountError, setAccountError] = useState('')
   const [signoutBusy, setSignoutBusy] = useState(false)
@@ -87,6 +158,19 @@ function App() {
   const movieCloseRef = useRef(null)
   const user = session?.user || null
   const userId = user?.id
+  const feedbackSnapshot = useSyncExternalStore(
+    subscribeToFeedback,
+    () => readFeedbackSnapshot(userId),
+    () => EMPTY_FEEDBACK,
+  )
+  const movieFeedback = useMemo(() => {
+    if (feedbackSnapshot === FEEDBACK_READ_ERROR) return { watchedIds: [], notInterestedIds: [] }
+    try {
+      return parseFeedback(feedbackSnapshot)
+    } catch {
+      return { watchedIds: [], notInterestedIds: [] }
+    }
+  }, [feedbackSnapshot])
   const openSearch = useCallback(() => {
     setPage('search')
     window.requestAnimationFrame(() => document.querySelector('.large-search input')?.focus())
@@ -190,6 +274,42 @@ function App() {
     loadWatchlist()
     return () => { active = false }
   }, [userId, watchlistRevision])
+
+  useEffect(() => {
+    if (page !== 'discover' || !activeCollection) return undefined
+
+    const controller = new AbortController()
+    const loadCollection = async () => {
+      setCollectionLoading(true)
+      setCollectionError('')
+      setCollectionMovies([])
+      try {
+        const params = getCollectionParams(activeCollection, { selectedGenre, runtime, selectedLanguage, sort })
+        if (activeCollection === 'nerdy') {
+          const terms = ['mind bending', 'time travel', 'cyberpunk', 'nonlinear narrative', 'neo noir']
+          const keywordResults = await Promise.all(terms.map((query) => (
+            getMovies('/search/keyword', { query }, controller.signal)
+          )))
+          const keywordIds = [...new Set(keywordResults.flatMap((data) => (
+            (data.results || []).slice(0, 2).map((keyword) => keyword.id)
+          )))]
+          if (!keywordIds.length) throw new Error('TMDB did not return matching film keywords.')
+          params.with_keywords = keywordIds.join('|')
+        }
+
+        const data = await getMovies('/discover/movie', params, controller.signal)
+        setCollectionMovies(data.results || [])
+      } catch (requestError) {
+        if (requestError.name !== 'AbortError') {
+          setCollectionError(requestError.message || 'This collection could not be loaded.')
+        }
+      } finally {
+        if (!controller.signal.aborted) setCollectionLoading(false)
+      }
+    }
+    loadCollection()
+    return () => controller.abort()
+  }, [page, activeCollection, selectedGenre, runtime, selectedLanguage, sort])
 
   useEffect(() => {
     let active = true
@@ -306,9 +426,13 @@ function App() {
 
   const currentMovies = useMemo(() => {
     if (page === 'watchlist') return watchlist
+    if (page === 'discover' && activeCollection) return collectionMovies
     if (page === 'discover' || page === 'search') return results
     return trending
-  }, [page, watchlist, results, trending])
+  }, [page, watchlist, results, trending, activeCollection, collectionMovies])
+
+  const watchedIds = useMemo(() => new Set(movieFeedback.watchedIds), [movieFeedback.watchedIds])
+  const notInterestedIds = useMemo(() => new Set(movieFeedback.notInterestedIds), [movieFeedback.notInterestedIds])
 
   const openMovie = useCallback((movie) => {
     setError('')
@@ -343,6 +467,21 @@ function App() {
       setWatchlistError(saveError.message || 'Could not update your watchlist.')
     } finally {
       setSavingMovieId(null)
+    }
+  }
+
+  const handleMovieFeedback = (movie, field) => {
+    const currentIds = movieFeedback[field]
+    const undo = !currentIds.includes(movie.id)
+    const nextIds = undo ? [...currentIds, movie.id] : currentIds.filter((id) => id !== movie.id)
+    const nextFeedback = { ...movieFeedback, [field]: nextIds }
+    try {
+      window.localStorage.setItem(feedbackStorageKey(userId), JSON.stringify(nextFeedback))
+      window.dispatchEvent(new Event('cinematch-feedback-change'))
+      setFeedbackError('')
+      setFeedbackNotice({ movie, field, undo })
+    } catch {
+      setFeedbackError('This browser could not save discovery feedback for later visits.')
     }
   }
 
@@ -473,8 +612,9 @@ function App() {
     const pool = rouletteSource === 'watchlist'
       ? watchlist
       : quickMode ? results.slice(0, 3) : currentMovies
-    if (!pool.length) return
-    setPickedMovie(pool[Math.floor(Math.random() * pool.length)])
+    const available = pool.filter((movie) => !watchedIds.has(movie.id) && !notInterestedIds.has(movie.id))
+    if (!available.length) return
+    setPickedMovie(available[Math.floor(Math.random() * available.length)])
   }
 
   const showDiscover = () => {
@@ -484,6 +624,7 @@ function App() {
 
   const startQuickMatch = () => {
     setQuickMode(true)
+    setActiveCollection('')
     setSelectedGenre('')
     setSort('popularity.desc')
     setRouletteSource('results')
@@ -498,7 +639,14 @@ function App() {
 
   const activeIsSaved = activeMovie && watchlist.some((item) => item.id === activeMovie.id)
   const activeDetails = movieDetails?.id === activeMovie?.id ? movieDetails : null
-  const displayedMovies = page === 'watchlist' ? watchlist : results
+  const sourceMovies = page === 'watchlist'
+    ? watchlist
+    : page === 'discover' && activeCollection
+      ? collectionMovies
+      : results
+  const displayedMovies = page === 'discover'
+    ? sourceMovies.filter((movie) => !watchedIds.has(movie.id) && !notInterestedIds.has(movie.id))
+    : sourceMovies
 
   return (
     <div className="app-shell">
@@ -622,7 +770,7 @@ function App() {
               {loadingHome
                 ? <MovieSkeleton />
                 : trending.length
-                  ? <MovieRail movies={trending.slice(0, 8)} onOpen={openMovie} onSave={handleSaveMovie} watchlist={watchlist} savingMovieId={savingMovieId} />
+                  ? <MovieRail movies={trending.slice(0, 8)} onOpen={openMovie} onSave={handleSaveMovie} watchlist={watchlist} savingMovieId={savingMovieId} watchedIds={watchedIds} onWatch={(movie) => handleMovieFeedback(movie, 'watchedIds')} />
                   : <p className="empty-rail" role="status">Trending films aren’t available right now. Please try again soon.</p>}
             </section>
 
@@ -637,7 +785,7 @@ function App() {
                   {loadingHome
                     ? <MovieSkeleton />
                     : popular.length
-                      ? <MovieRail movies={popular.slice(0, 8)} onOpen={openMovie} onSave={handleSaveMovie} watchlist={watchlist} savingMovieId={savingMovieId} />
+                      ? <MovieRail movies={popular.slice(0, 8)} onOpen={openMovie} onSave={handleSaveMovie} watchlist={watchlist} savingMovieId={savingMovieId} watchedIds={watchedIds} onWatch={(movie) => handleMovieFeedback(movie, 'watchedIds')} />
                       : <p className="empty-rail" role="status">Popular films aren’t available right now. Please try again soon.</p>}
                 </div>
               </details>
@@ -660,6 +808,8 @@ function App() {
                   ? <>Search films<span className="gold-dot">.</span></>
                   : quickMode
                     ? <>Your {selectedMood ? selectedMood.toLowerCase() : 'surprise'} picks<span className="gold-dot">.</span></>
+                    : activeCollection
+                      ? <>{collectionOptions.find((item) => item.id === activeCollection)?.title}<span className="gold-dot">.</span></>
                     : <>Find your <em>kind</em> of film<span className="gold-dot">.</span></>}</h1>
               <p>{page === 'watchlist'
                 ? 'All the films you want to come back to.'
@@ -667,6 +817,8 @@ function App() {
                   ? 'Search the TMDB movie catalog by title.'
                   : quickMode
                     ? 'Three popular TMDB matches filtered by mood, runtime, and original language. Mood fit is approximate.'
+                    : activeCollection
+                      ? collectionOptions.find((item) => item.id === activeCollection)?.description
                     : 'A few thoughtful filters. Your next great movie night.'}</p>
             </div>
 
@@ -676,7 +828,7 @@ function App() {
                   <div className="quick-discovery-controls">
                     <div className="quick-discovery-moods">
                       <h2>What are you in the mood for?</h2>
-                      <MoodPicker selectedMood={selectedMood} onSelect={setSelectedMood} compact />
+                      <MoodPicker selectedMood={selectedMood} onSelect={(mood) => { setSelectedMood(mood); setActiveCollection('') }} compact />
                     </div>
                     <DiscoveryPreferences
                       compact
@@ -689,23 +841,42 @@ function App() {
                 ) : (
                   <>
                     <div className="filter-block">
-                      <div className="filter-label-row"><h2>Pick a mood</h2><span>These are genre-based suggestions, not verified film moods.</span></div>
-                      <MoodPicker selectedMood={selectedMood} onSelect={setSelectedMood} />
+                      <div className="filter-label-row"><h2>What are you in the mood for?</h2><span>Choose a feeling, or explore a curated collection below.</span></div>
+                      <MoodPicker selectedMood={selectedMood} onSelect={(mood) => { setSelectedMood(mood); setActiveCollection('') }} />
                     </div>
-                    <div className="filter-controls">
-                      <GenreSelect value={selectedGenre} onChange={setSelectedGenre} />
-                      <label>Runtime
-                        <select value={runtime} onChange={(event) => setRuntime(event.target.value)}>
-                          <option value="any">Any length</option><option value="short">Under 2 hours</option><option value="long">2–3 hours</option>
-                        </select>
-                      </label>
-                      <LanguageSelect value={selectedLanguage} onChange={setSelectedLanguage} />
-                      <label>Sort by
-                        <select value={sort} onChange={(event) => setSort(event.target.value)}>
-                          <option value="popularity.desc">Popularity</option><option value="vote_average.desc">Top rated</option>
-                        </select>
-                      </label>
-                    </div>
+                    <details className="discovery-refinements refine-panel">
+                      <summary>Refine <span>genre, time, language, or sort</span></summary>
+                      <div className="filter-controls">
+                        <GenreSelect value={selectedGenre} onChange={setSelectedGenre} />
+                        <label>Runtime
+                          <select value={runtime} onChange={(event) => setRuntime(event.target.value)}>
+                            <option value="any">Any length</option><option value="short">Under 2 hours</option><option value="long">2–3 hours</option>
+                          </select>
+                        </label>
+                        <LanguageSelect value={selectedLanguage} onChange={setSelectedLanguage} />
+                        <label>Sort by
+                          <select value={sort} onChange={(event) => setSort(event.target.value)}>
+                            <option value="popularity.desc">Popularity</option><option value="vote_average.desc">Top rated</option>
+                          </select>
+                        </label>
+                      </div>
+                    </details>
+                    <section className="collection-picker" aria-label="Curated discovery collections">
+                      <p className="eyebrow">GO A LITTLE DEEPER</p>
+                      <div className="collection-options">
+                        {collectionOptions.map((collection) => (
+                          <button
+                            type="button"
+                            key={collection.id}
+                            className={activeCollection === collection.id ? 'collection-option active' : 'collection-option'}
+                            aria-pressed={activeCollection === collection.id}
+                            onClick={() => { setQuickMode(false); setSelectedMood(''); setActiveCollection(activeCollection === collection.id ? '' : collection.id) }}
+                          >
+                            <strong>{collection.title}</strong><span>{collection.description}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
                   </>
                 )}
               </>
@@ -719,6 +890,15 @@ function App() {
             )}
 
             {watchlistError && !activeMovie && <p className="status-message error-message" role="alert">{watchlistError}</p>}
+            {(feedbackError || feedbackSnapshot === FEEDBACK_READ_ERROR) && <p className="status-message error-message" role="alert">{feedbackError || 'Discovery feedback could not be read from this browser.'}</p>}
+            {feedbackNotice && (
+              <p className="feedback-notice" role="status">
+                {feedbackNotice.field === 'watchedIds'
+                  ? `${feedbackNotice.undo ? 'Marked watched' : 'Restored'}: ${feedbackNotice.movie.title}.`
+                  : `${feedbackNotice.undo ? 'We’ll skip' : 'Restored'}: ${feedbackNotice.movie.title}.`}
+                {feedbackNotice.undo && <button type="button" onClick={() => handleMovieFeedback(feedbackNotice.movie, feedbackNotice.field)}>Undo</button>}
+              </p>
+            )}
             {page === 'watchlist' && watchlistLoading ? (
               <MovieSkeleton grid />
             ) : page === 'watchlist' && watchlist.length > 0 && <p className="list-count">{watchlist.length} {watchlist.length === 1 ? 'film' : 'films'} saved</p>}
@@ -726,10 +906,10 @@ function App() {
               !watchlistLoading && !watchlistError && <div className="empty-state"><span className="empty-icon">♡</span><h2>Your list is waiting for a story.</h2><p>Save films as you browse and they'll be right here when movie night arrives.</p><button className="button button-gold" onClick={showDiscover}>Explore films <span>↗</span></button></div>
             ) : page === 'search' && !searchText.trim() ? (
               <div className="empty-state compact" role="status"><span className="empty-icon">⌕</span><h2>What are you in the mood to find?</h2><p>Start typing to search movies from TMDB.</p></div>
-            ) : loadingResults || (page === 'search' && searchText.trim() !== query) ? (
+            ) : (page === 'discover' && activeCollection ? collectionLoading : loadingResults) || (page === 'search' && searchText.trim() !== query) ? (
               <MovieSkeleton grid count={quickMode ? 3 : undefined} />
-            ) : error && page !== 'watchlist' ? (
-              <div className="status-message error-message" role="alert">{error}</div>
+            ) : (page === 'discover' && activeCollection ? collectionError : error) && page !== 'watchlist' ? (
+              <div className="status-message error-message" role="alert">{page === 'discover' && activeCollection ? collectionError : error}</div>
             ) : displayedMovies.length ? (
               <>
                 {quickMode && <div className="quick-results-heading">
@@ -743,6 +923,9 @@ function App() {
                   onSave={handleSaveMovie}
                   watchlist={watchlist}
                   savingMovieId={savingMovieId}
+                  watchedIds={watchedIds}
+                  onWatch={(movie) => handleMovieFeedback(movie, 'watchedIds')}
+                  onNotInterested={page === 'discover' ? (movie) => handleMovieFeedback(movie, 'notInterestedIds') : undefined}
                 />
               </>
             ) : (
@@ -798,31 +981,44 @@ function App() {
   )
 }
 
-function MovieCard({ movie, onOpen, onSave, watchlist, index, savingMovieId, isFeatured = false }) {
+function MovieCard({ movie, onOpen, onSave, watchlist, index, savingMovieId, watchedIds, onWatch, onNotInterested, isFeatured = false }) {
   const saved = watchlist.some((item) => item.id === movie.id)
+  const watched = watchedIds?.has(movie.id) || false
   return (
-    <article className="movie-card">
+    <article className={watched ? 'movie-card watched' : 'movie-card'}>
       <button className="poster-button" onClick={() => onOpen(movie)} aria-label={`View ${movie.title} details`}>
         {movie.poster_path ? <img src={`${IMAGE_BASE}/w500${movie.poster_path}`} alt={`${movie.title} poster`} loading="lazy" /> : <span className="poster-placeholder">No poster<br />available</span>}
         <span className="poster-overlay"><span>View film <b>↗</b></span></span>
         {isFeatured && <span className="match-badge">POPULAR MATCH</span>}
       </button>
+      {watched && <span className="watched-indicator">✓ Watched</span>}
       <button className={saved ? 'save-button saved' : 'save-button'} onClick={() => onSave(movie)} disabled={savingMovieId === movie.id} aria-label={saved ? `Remove ${movie.title} from watchlist` : `Add ${movie.title} to watchlist`}>{saved ? '♥' : '♡'}</button>
       <div className="movie-info">
-        <button className="movie-title" onClick={() => onOpen(movie)}>{movie.title}</button>
+        <button className={watched ? 'movie-title watched-title' : 'movie-title'} onClick={() => onOpen(movie)}>{movie.title}</button>
+        {movie.genre_ids?.some((id) => genreNameById.has(id)) && (
+          <div className="movie-tags" aria-label="Genres">
+            {movie.genre_ids.filter((id) => genreNameById.has(id)).slice(0, 2).map((id) => <span key={id}>{genreNameById.get(id)}</span>)}
+          </div>
+        )}
         <div className="movie-subline"><span>{yearOf(movie)}</span>{movie.vote_average > 0 && <span className="rating">★ {movie.vote_average.toFixed(1)}</span>}</div>
       </div>
+      {onWatch && (
+        <div className="movie-actions">
+          <button type="button" className={watched ? 'movie-action selected' : 'movie-action'} aria-pressed={watched} onClick={() => onWatch(movie)}>{watched ? 'Undo watched' : 'Watched'}</button>
+          {onNotInterested && <button type="button" className="movie-action" onClick={() => onNotInterested(movie)}>Not interested</button>}
+        </div>
+      )}
       {index !== undefined && <span className="card-index">{String(index + 1).padStart(2, '0')}</span>}
     </article>
   )
 }
 
-function MovieRail({ movies, onOpen, onSave, watchlist, savingMovieId }) {
-  return <div className="movie-rail">{movies.map((movie, index) => <MovieCard key={movie.id} movie={movie} index={index} onOpen={onOpen} onSave={onSave} watchlist={watchlist} savingMovieId={savingMovieId} />)}</div>
+function MovieRail({ movies, onOpen, onSave, watchlist, savingMovieId, watchedIds, onWatch }) {
+  return <div className="movie-rail">{movies.map((movie, index) => <MovieCard key={movie.id} movie={movie} index={index} onOpen={onOpen} onSave={onSave} watchlist={watchlist} savingMovieId={savingMovieId} watchedIds={watchedIds} onWatch={onWatch} />)}</div>
 }
 
-function MovieGrid({ movies, onOpen, onSave, watchlist, savingMovieId, featuredMovieId }) {
-  return <div className={featuredMovieId ? 'movie-grid quick-pick-grid' : 'movie-grid'}>{movies.map((movie) => <MovieCard key={movie.id} movie={movie} onOpen={onOpen} onSave={onSave} watchlist={watchlist} savingMovieId={savingMovieId} isFeatured={movie.id === featuredMovieId} />)}</div>
+function MovieGrid({ movies, onOpen, onSave, watchlist, savingMovieId, featuredMovieId, watchedIds, onWatch, onNotInterested }) {
+  return <div className={featuredMovieId ? 'movie-grid quick-pick-grid' : 'movie-grid'}>{movies.map((movie) => <MovieCard key={movie.id} movie={movie} onOpen={onOpen} onSave={onSave} watchlist={watchlist} savingMovieId={savingMovieId} watchedIds={watchedIds} onWatch={onWatch} onNotInterested={onNotInterested} isFeatured={movie.id === featuredMovieId} />)}</div>
 }
 
 function MovieSkeleton({ grid = false, count }) {

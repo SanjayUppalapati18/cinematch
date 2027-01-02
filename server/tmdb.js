@@ -5,9 +5,12 @@ const ALLOWED_QUERY_KEYS = new Set([
   'include_adult',
   'vote_count.gte',
   'with_genres',
+  'with_keywords',
   'with_original_language',
   'with_runtime.gte',
   'with_runtime.lte',
+  'vote_average.gte',
+  'vote_count.lte',
 ])
 
 function isAllowedPath(path) {
@@ -16,6 +19,7 @@ function isAllowedPath(path) {
     '/movie/popular',
     '/discover/movie',
     '/search/movie',
+    '/search/keyword',
   ].includes(path) || /^\/movie\/\d+$/.test(path)
 }
 
