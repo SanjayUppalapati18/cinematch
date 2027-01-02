@@ -1,59 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 import AuthScreen from './components/AuthScreen.jsx'
+import DiscoveryHero from './components/DiscoveryHero.jsx'
+import { DiscoveryPreferences, GenreSelect, LanguageSelect, MoodPicker } from './components/DiscoveryControls.jsx'
 import { founderProfiles } from './config/socialLinks.js'
+import { buildDiscoveryParams } from './lib/discovery.js'
 import { supabase, supabaseConfigured } from './lib/supabase.js'
 
 const IMAGE_BASE = 'https://image.tmdb.org/t/p'
-const moods = [
-  { name: 'Mind-bending', icon: '◉', genres: [878, 9648] },
-  { name: 'Emotional', icon: '♡', genres: [18, 10749] },
-  { name: 'Adrenaline', icon: '↗', genres: [28, 53] },
-  { name: 'Psychological', icon: '◌', genres: [53, 9648] },
-  { name: 'Romantic', icon: '✳', genres: [10749] },
-  { name: 'Feel-good', icon: '☼', genres: [35, 10751] },
-]
-const genres = [
-  { id: '', name: 'All genres' },
-  { id: 28, name: 'Action' },
-  { id: 12, name: 'Adventure' },
-  { id: 16, name: 'Animation' },
-  { id: 35, name: 'Comedy' },
-  { id: 80, name: 'Crime' },
-  { id: 99, name: 'Documentary' },
-  { id: 18, name: 'Drama' },
-  { id: 14, name: 'Fantasy' },
-  { id: 27, name: 'Horror' },
-  { id: 9648, name: 'Mystery' },
-  { id: 10749, name: 'Romance' },
-  { id: 878, name: 'Science Fiction' },
-  { id: 53, name: 'Thriller' },
-]
-const languages = [
-  { id: '', name: 'Any language' },
-  { id: 'en', name: 'English' },
-  { id: 'hi', name: 'Hindi' },
-  { id: 'te', name: 'Telugu' },
-  { id: 'ta', name: 'Tamil' },
-  { id: 'ml', name: 'Malayalam' },
-  { id: 'kn', name: 'Kannada' },
-  { id: 'bn', name: 'Bengali' },
-  { id: 'mr', name: 'Marathi' },
-  { id: 'pa', name: 'Punjabi' },
-  { id: 'es', name: 'Spanish' },
-  { id: 'ko', name: 'Korean' },
-  { id: 'ja', name: 'Japanese' },
-  { id: 'zh', name: 'Chinese' },
-  { id: 'fr', name: 'French' },
-  { id: 'ar', name: 'Arabic' },
-  { id: 'pt', name: 'Portuguese' },
-  { id: 'de', name: 'German' },
-  { id: 'tr', name: 'Turkish' },
-  { id: 'it', name: 'Italian' },
-  { id: 'th', name: 'Thai' },
-  { id: 'id', name: 'Indonesian' },
-  { id: 'ru', name: 'Russian' },
-]
 
 async function getMovies(path, params = {}, signal) {
   const query = new URLSearchParams({ path, ...params })
@@ -276,26 +230,7 @@ function App() {
         if (page === 'search') {
           data = await getMovies('/search/movie', { query }, controller.signal)
         } else {
-          const params = {
-            sort_by: sort,
-            include_adult: 'false',
-            'vote_count.gte': '50',
-          }
-          const mood = moods.find((item) => item.name === selectedMood)
-          if (mood?.genres.length) {
-            const additionalGenre = selectedGenre && !mood.genres.includes(Number(selectedGenre))
-              ? `,${selectedGenre}`
-              : ''
-            params.with_genres = `${mood.genres.join('|')}${additionalGenre}`
-          } else if (selectedGenre) {
-            params.with_genres = selectedGenre
-          }
-          if (runtime === 'short') params['with_runtime.lte'] = '119'
-          if (runtime === 'long') {
-            params['with_runtime.gte'] = '120'
-            params['with_runtime.lte'] = '180'
-          }
-          if (selectedLanguage) params.with_original_language = selectedLanguage
+          const params = buildDiscoveryParams({ sort, selectedMood, selectedGenre, runtime, selectedLanguage })
           data = await getMovies('/discover/movie', params, controller.signal)
         }
         setResults(data.results || [])
@@ -659,39 +594,16 @@ function App() {
         )}
         {page === 'home' && (
           <>
-            <section className="hero" id="home">
-              <div className="hero-copy">
-                <p className="eyebrow"><span className="eyebrow-line" /> YOUR NEXT FAVORITE FILM IS HERE</p>
-                <h1>Choose a mood.<br />Find your <em>film.</em></h1>
-                <p className="hero-description">Three real movie picks for tonight. Skip the endless scroll.</p>
-                <div className="quick-match-start">
-                  <p className="quick-match-prompt">WHAT SHOULD TONIGHT FEEL LIKE?</p>
-                  <MoodPicker selectedMood={selectedMood} onSelect={setSelectedMood} compact />
-                  <div className="quick-match-start-footer">
-                    <div className="quick-runtime-control">
-                      <span>TIME</span>
-                      <RuntimePicker value={runtime} onChange={setRuntime} compact />
-                    </div>
-                    <LanguagePicker value={selectedLanguage} onChange={setSelectedLanguage} compact />
-                  </div>
-                  <button className="button button-gold quick-match-submit" onClick={startQuickMatch}>
-                    {selectedMood ? 'Find my picks' : 'Surprise me'} <span>→</span>
-                  </button>
-                  <p className="quick-match-disclaimer">Mood matching is genre-based, not a verified film mood.</p>
-                  <p className="quick-match-disclaimer">Language filters use original language; dubbing and subtitles may vary.</p>
-                </div>
-              </div>
-              <div className="hero-art" aria-hidden="true">
-                {trending.slice(0, 3).map((movie, index) => (
-                  <div className={`hero-poster poster-${index + 1}`} key={movie.id}>
-                    {movie.poster_path && <img src={`${IMAGE_BASE}/w500${movie.poster_path}`} alt="" />}
-                  </div>
-                ))}
-                <div className="hero-orbit orbit-one" />
-                <div className="hero-orbit orbit-two" />
-                <div className="hero-stamp">YOUR<br /><span>NEXT</span><br />FILM</div>
-              </div>
-            </section>
+            <DiscoveryHero
+              trending={trending}
+              selectedMood={selectedMood}
+              onMoodChange={setSelectedMood}
+              runtime={runtime}
+              onRuntimeChange={setRuntime}
+              language={selectedLanguage}
+              onLanguageChange={setSelectedLanguage}
+              onStart={startQuickMatch}
+            />
 
             <section className="feature-strip" aria-label="CineMatch features">
               <div><span className="feature-icon">✦</span><span>Find by feeling</span></div>
@@ -715,15 +627,20 @@ function App() {
             </section>
 
             <section className="content-section popular-section">
-              <div className="section-heading">
-                <div><p className="eyebrow">TIMELESS PICKS</p><h2>Popular right now<span className="gold-dot">.</span></h2></div>
-                <button className="text-link" onClick={showDiscover}>See all films <span>→</span></button>
-              </div>
-              {loadingHome
-                ? <MovieSkeleton />
-                : popular.length
-                  ? <MovieRail movies={popular.slice(0, 8)} onOpen={openMovie} onSave={handleSaveMovie} watchlist={watchlist} savingMovieId={savingMovieId} />
-                  : <p className="empty-rail" role="status">Popular films aren’t available right now. Please try again soon.</p>}
+              <details className="popular-disclosure">
+                <summary className="section-heading popular-summary">
+                  <div><p className="eyebrow">TIMELESS PICKS</p><h2>Popular right now<span className="gold-dot">.</span></h2></div>
+                  <span className="popular-toggle">Show popular films</span>
+                </summary>
+                <div className="popular-disclosure-content">
+                  <button className="text-link" onClick={showDiscover}>See all films <span>→</span></button>
+                  {loadingHome
+                    ? <MovieSkeleton />
+                    : popular.length
+                      ? <MovieRail movies={popular.slice(0, 8)} onOpen={openMovie} onSave={handleSaveMovie} watchlist={watchlist} savingMovieId={savingMovieId} />
+                      : <p className="empty-rail" role="status">Popular films aren’t available right now. Please try again soon.</p>}
+                </div>
+              </details>
             </section>
 
             <section className="mood-banner">
@@ -761,15 +678,13 @@ function App() {
                       <h2>What are you in the mood for?</h2>
                       <MoodPicker selectedMood={selectedMood} onSelect={setSelectedMood} compact />
                     </div>
-                    <div className="quick-discovery-preferences">
-                      <div className="quick-discovery-runtime">
-                        <span>TIME</span>
-                        <RuntimePicker value={runtime} onChange={setRuntime} compact />
-                      </div>
-                      <LanguagePicker value={selectedLanguage} onChange={setSelectedLanguage} compact />
-                    </div>
-                    <p className="quick-match-disclaimer">Mood matches use TMDB genres as an approximation.</p>
-                    <p className="quick-match-disclaimer">Language filters use original language; subtitle/dub availability isn’t verified.</p>
+                    <DiscoveryPreferences
+                      compact
+                      runtime={runtime}
+                      onRuntimeChange={setRuntime}
+                      language={selectedLanguage}
+                      onLanguageChange={setSelectedLanguage}
+                    />
                   </div>
                 ) : (
                   <>
@@ -778,21 +693,13 @@ function App() {
                       <MoodPicker selectedMood={selectedMood} onSelect={setSelectedMood} />
                     </div>
                     <div className="filter-controls">
-                      <label>Genre
-                        <select value={selectedGenre} onChange={(event) => setSelectedGenre(event.target.value)}>
-                          {genres.map((genre) => <option value={genre.id} key={genre.name}>{genre.name}</option>)}
-                        </select>
-                      </label>
+                      <GenreSelect value={selectedGenre} onChange={setSelectedGenre} />
                       <label>Runtime
                         <select value={runtime} onChange={(event) => setRuntime(event.target.value)}>
                           <option value="any">Any length</option><option value="short">Under 2 hours</option><option value="long">2–3 hours</option>
                         </select>
                       </label>
-                      <label>Original language
-                        <select value={selectedLanguage} onChange={(event) => setSelectedLanguage(event.target.value)}>
-                          {languages.map((language) => <option value={language.id} key={language.id || 'any'}>{language.name}</option>)}
-                        </select>
-                      </label>
+                      <LanguageSelect value={selectedLanguage} onChange={setSelectedLanguage} />
                       <label>Sort by
                         <select value={sort} onChange={(event) => setSort(event.target.value)}>
                           <option value="popularity.desc">Popularity</option><option value="vote_average.desc">Top rated</option>
@@ -920,58 +827,6 @@ function MovieGrid({ movies, onOpen, onSave, watchlist, savingMovieId, featuredM
 
 function MovieSkeleton({ grid = false, count }) {
   return <div className={grid ? 'skeleton-grid' : 'skeleton-rail'} role="status" aria-live="polite" aria-busy="true" aria-label="Loading movies"><span className="sr-only">Loading movies…</span>{Array.from({ length: count ?? (grid ? 8 : 5) }, (_, index) => <div className="skeleton-card" key={index}><div /><span /><i /></div>)}</div>
-}
-
-function MoodPicker({ selectedMood, onSelect, compact = false }) {
-  return (
-    <div className={compact ? 'mood-picker mood-picker-compact' : 'mood-picker'} role="group" aria-label="Choose a movie mood">
-      {moods.map((mood) => (
-        <button
-          type="button"
-          key={mood.name}
-          className={selectedMood === mood.name ? 'mood-option selected' : 'mood-option'}
-          aria-pressed={selectedMood === mood.name}
-          onClick={() => onSelect(selectedMood === mood.name ? '' : mood.name)}
-        >
-          <span aria-hidden="true">{mood.icon}</span>{mood.name}
-        </button>
-      ))}
-    </div>
-  )
-}
-
-function RuntimePicker({ value, onChange, compact = false }) {
-  const options = [
-    { value: 'any', label: 'Any' },
-    { value: 'short', label: 'Under 2h' },
-    { value: 'long', label: '2–3h' },
-  ]
-  return (
-    <div className={compact ? 'runtime-picker runtime-picker-compact' : 'runtime-picker'} role="group" aria-label="Choose movie runtime">
-      {options.map((option) => (
-        <button
-          type="button"
-          key={option.value}
-          className={value === option.value ? 'runtime-option selected' : 'runtime-option'}
-          aria-pressed={value === option.value}
-          onClick={() => onChange(option.value)}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
-  )
-}
-
-function LanguagePicker({ value, onChange, compact = false }) {
-  return (
-    <label className={compact ? 'quick-language-control compact' : 'quick-language-control'}>
-      <span>LANGUAGE</span>
-      <select value={value} onChange={(event) => onChange(event.target.value)}>
-        {languages.map((language) => <option value={language.id} key={language.id || 'any'}>{language.name}</option>)}
-      </select>
-    </label>
-  )
 }
 
 function RouletteResult({ movie, onOpen, onPick }) {
