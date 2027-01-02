@@ -3,6 +3,7 @@ const ALLOWED_QUERY_KEYS = new Set([
   'page',
   'sort_by',
   'include_adult',
+  'popularity.lte',
   'vote_count.gte',
   'with_genres',
   'with_keywords',

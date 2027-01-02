@@ -28,7 +28,7 @@ function yearOf(movie) {
 
 const collectionOptions = [
   { id: 'nerdy', title: 'Nerdy Corner', description: 'Mind-bending stories, time travel, cyberpunk, and nonlinear cinema.' },
-  { id: 'hidden', title: 'Hidden Gems', description: 'Strongly rated films with a smaller audience footprint.' },
+  { id: 'hidden', title: 'Hidden Gems', description: 'Well-reviewed films with a lower popularity footprint.' },
   { id: 'beyond', title: 'Explore Beyond Your Taste', description: 'A new film language and industry to explore.' },
 ]
 
@@ -81,6 +81,7 @@ function getCollectionParams(collection, { selectedGenre, runtime, selectedLangu
   if (collection === 'hidden') {
     params['vote_average.gte'] = '7'
     params['vote_count.lte'] = '2000'
+    params['popularity.lte'] = '20'
   } else if (collection === 'beyond') {
     const languages = ['hi', 'te', 'ta', 'ml', 'kn', 'bn', 'mr', 'ko', 'ja', 'zh', 'es', 'fr', 'it', 'de', 'tr', 'id', 'ar', 'pt']
     params.with_original_language = selectedLanguage || languages[new Date().getDate() % languages.length]
