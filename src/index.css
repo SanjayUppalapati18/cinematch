@@ -8,16 +8,40 @@
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   --gold: #d6b070;
+  --gold-bright: #e6c58e;
   --serif: 'Playfair Display', Georgia, serif;
   --sans: 'DM Sans', Arial, sans-serif;
+  --surface: #151614;
+  --surface-raised: #1b1c19;
+  --text-primary: #f3f0e9;
+  --text-secondary: #c9c6bd;
+  --text-muted: #9c9b94;
+  --border-subtle: rgba(255, 255, 255, .09);
+  --border-gold: rgba(214, 176, 112, .28);
+  --radius-card: 3px;
+  --shadow-card: 0 16px 38px rgba(0, 0, 0, .32);
+  --ease-cinematic: cubic-bezier(.2, .75, .25, 1);
 }
 
 * { box-sizing: border-box; }
-html { min-width: 320px; scroll-behavior: smooth; }
-body { min-width: 320px; margin: 0; background: #101110; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: #101110; }
 button, input, select { font: inherit; }
+button { -webkit-tap-highlight-color: transparent; }
+a { -webkit-tap-highlight-color: transparent; }
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible {
   outline: 2px solid #d6b070;
   outline-offset: 3px;
 }
 ::selection { color: #161510; background: #d6b070; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

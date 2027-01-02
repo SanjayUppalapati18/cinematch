@@ -5,6 +5,7 @@ const ALLOWED_QUERY_KEYS = new Set([
   'include_adult',
   'vote_count.gte',
   'with_genres',
+  'with_original_language',
   'with_runtime.gte',
   'with_runtime.lte',
 ])
@@ -40,19 +41,4 @@ export async function proxyTmdb(path, params, apiKey) {
   } catch {
     return { status: 502, body: { error: 'TMDB could not be reached. Please try again.' } }
   }
-}
-
-export default async function tmdbHandler(req, res) {
-  if (req.method !== 'GET') {
-    res.setHeader('Allow', 'GET')
-    return res.status(405).json({ error: 'Only GET requests are supported.' })
-  }
-
-  const { path, ...params } = req.query || {}
-  const result = await proxyTmdb(
-    typeof path === 'string' ? path : '',
-    params,
-    globalThis.process?.env?.TMDB_API_KEY,
-  )
-  return res.status(result.status).json(result.body)
 }
