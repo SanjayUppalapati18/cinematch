@@ -67,7 +67,7 @@ function parseFeedback(value) {
 function getCollectionParams(collection, { selectedGenre, runtime, selectedLanguage, sort }) {
   const params = {
     include_adult: 'false',
-    sort_by: sort,
+    sort_by: collection === 'hidden' ? 'popularity.asc' : sort,
     'vote_count.gte': collection === 'hidden' ? '75' : '30',
   }
   if (selectedGenre) params.with_genres = selectedGenre
@@ -81,7 +81,6 @@ function getCollectionParams(collection, { selectedGenre, runtime, selectedLangu
   if (collection === 'hidden') {
     params['vote_average.gte'] = '7'
     params['vote_count.lte'] = '2000'
-    params['popularity.lte'] = '20'
   } else if (collection === 'beyond') {
     const languages = ['hi', 'te', 'ta', 'ml', 'kn', 'bn', 'mr', 'ko', 'ja', 'zh', 'es', 'fr', 'it', 'de', 'tr', 'id', 'ar', 'pt']
     params.with_original_language = selectedLanguage || languages[new Date().getDate() % languages.length]
@@ -299,7 +298,12 @@ function App() {
         }
 
         const data = await getMovies('/discover/movie', params, controller.signal)
-        setCollectionMovies(data.results || [])
+        const movies = [...(data.results || [])]
+        if (activeCollection === 'hidden') {
+          const signal = sort === 'vote_average.desc' ? 'vote_average' : 'popularity'
+          movies.sort((left, right) => right[signal] - left[signal])
+        }
+        setCollectionMovies(movies)
       } catch (requestError) {
         if (requestError.name !== 'AbortError') {
           setCollectionError(requestError.message || 'This collection could not be loaded.')
